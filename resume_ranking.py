@@ -4,51 +4,76 @@ import pandas as pd
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
-# Function to extract text from PDF
+
 def extract_text_from_pdf(file):
     pdf = PdfReader(file)
-    text = ""
-    for page in pdf.pages:
-        text += page.extract_text()
-    return text
+    return "\n".join(page.extract_text() or "" for page in pdf.pages)
 
-# Function to rank resumes based on job description
+
 def rank_resumes(job_description, resumes):
-    # Combine job description with resumes
-    documents = [job_description] + resumes
-    vectorizer = TfidfVectorizer().fit_transform(documents)
-    vectors = vectorizer.toarray()
+    """Score each resume in a vocabulary fixed by this job description.
 
-    # Calculate cosine similarity
-    job_description_vector = vectors[0]
-    resume_vectors = vectors[1:]
-    cosine_similarities = cosine_similarity([job_description_vector], resume_vectors).flatten()
-    
-    return cosine_similarities
+    Without a separate reference corpus, fitting on one job description gives
+    uniform IDF weights. Cosine similarity then compares term frequency for
+    job terms only. Extra non-job terms are ignored. Scores are text-match
+    indicators, not measured qualifications or hiring recommendations.
+    """
+    if not resumes:
+        return []
 
-# Streamlit app
-st.title("AI Resume Screening & Candidate Ranking System")
-# Job description input
-st.header("Job Description")
-job_description = st.text_area("Enter the job description")
+    vectorizer = TfidfVectorizer()
+    try:
+        job_vector = vectorizer.fit_transform([job_description])
+    except ValueError as exc:
+        raise ValueError("Enter a job description with searchable words.") from exc
 
-# File uploader
-st.header("Upload Resumes")
-uploaded_files = st.file_uploader("Upload PDF files", type=["pdf"], accept_multiple_files=True)
+    resume_vectors = vectorizer.transform(resumes)
+    return cosine_similarity(job_vector, resume_vectors).flatten()
 
-if uploaded_files and job_description:
-    st.header("Ranking Resumes")
-    
-    resumes = []
-    for file in uploaded_files:
-        text = extract_text_from_pdf(file)
-        resumes.append(text)
 
-    # Rank resumes
-    scores = rank_resumes(job_description, resumes)
+def main():
+    st.title("AI Resume Screening & Candidate Ranking System")
+    st.caption(
+        "Text similarity in a fixed job-description vocabulary. Scores do not "
+        "change when other resumes are uploaded, and are not hiring decisions."
+    )
+    st.header("Job Description")
+    job_description = st.text_area("Enter the job description")
 
-    # Display scores
-    results = pd.DataFrame({"Resume": [file.name for file in uploaded_files], "Score": scores})
-    results = results.sort_values(by="Score", ascending=False)
-    
-    st.write(results)
+    st.header("Upload Resumes")
+    uploaded_files = st.file_uploader(
+        "Upload PDF files", type=["pdf"], accept_multiple_files=True
+    )
+
+    if uploaded_files and job_description.strip():
+        st.header("Ranking Resumes")
+        resumes, names = [], []
+        for file in uploaded_files:
+            try:
+                resume_text = extract_text_from_pdf(file)
+            except Exception:
+                st.warning(f"Could not read {file.name}; no score assigned.")
+                continue
+            if not resume_text.strip():
+                st.warning(f"No extractable text in {file.name}; no score assigned.")
+                continue
+            resumes.append(resume_text)
+            names.append(file.name)
+
+        if not resumes:
+            st.info("Upload a readable text-based PDF to calculate similarity.")
+            return
+
+        try:
+            scores = rank_resumes(job_description, resumes)
+        except ValueError as exc:
+            st.warning(str(exc))
+            return
+
+        results = pd.DataFrame({"Resume": names, "Score": scores})
+        results = results.sort_values(by="Score", ascending=False, kind="stable")
+        st.write(results)
+
+
+if __name__ == "__main__":
+    main()
